@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>Server Control Panel</title>
+
+<style>
+body{
+    margin:0;
+    background:#0b1220;
+    color:white;
+    font-family:Arial;
+}
+
+.grid{
+    display:grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap:10px;
+    padding:10px;
+}
+
+.card{
+    background:#111b2e;
+    padding:10px;
+    border-radius:10px;
+    font-size:12px;
+}
+
+.online{ border:1px solid #00ff88; }
+.offline{ border:1px solid #ff3b3b; }
+</style>
+</head>
+
+<body>
+
+<h3 style="text-align:center">🌐 MULTI SERVER DASHBOARD</h3>
+
+<div id="container" class="grid"></div>
+
+<script>
+
+async function load(){
+
+    try {
+        const res = await fetch("/api/all");
+        const data = await res.json();
+
+        let html = "";
+
+        data.forEach(s => {
+
+            if(s.status === "offline"){
+                html += `
+                <div class="card offline">
+                    <b>${s.name}</b><br>
+                    ❌ OFFLINE<br>
+                    <small>${s.error}</small>
+                </div>`;
+            } else {
+                html += `
+                <div class="card online">
+                    <b>${s.name}</b><br><br>
+                    CPU: ${s.cpu}%<br>
+                    RAM: ${s.ram}%<br>
+                    DISK: ${s.disk}%<br>
+                    NET ↓ ${s.net_recv}<br>
+                    NET ↑ ${s.net_sent}
+                </div>`;
+            }
+
+        });
+
+        document.getElementById("container").innerHTML = html;
+
+    } catch (e) {
+        document.getElementById("container").innerHTML =
+            "<div class='card'>❌ DASHBOARD ERROR: " + e + "</div>";
+    }
+}
+
+load();
+setInterval(load, 2000);
+
+</script>
+
+</body>
+</html>

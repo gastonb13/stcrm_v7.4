@@ -3,334 +3,150 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 from typing import Optional
+from pydantic import BaseModel, field_validator
+from datetime import date
+
 from app.database import get_db
 from app.models.invoice import Invoice, InvoiceLigne, Payment, InvoiceStatut, InvoiceType, PaymentMode
 from app.models.transaction import TransactionType
-from app.schemas.invoice import (
-    InvoiceCreate, InvoiceUpdate, InvoiceResponse, InvoiceListResponse,
-    PaymentCreate, PaymentResponse, PaymentListResponse,
-)
 from app.utils.auth import get_current_user
 from app.utils.numerotation import generer_numero_facture, generer_numero_paiement
 from app.utils.transaction_logger import log_transaction
-from app.utils.pdf_generator import generate_invoice_pdf
 from app.models.user import User
 
-router = APIRouter(prefix="/factures", tags=["Factures & Paiements"])
+router = APIRouter(prefix="/factures", tags=["Factures"])
 
+class LigneIn(BaseModel):
+    designation: str; quantite: float; prix_unitaire: float; produit_id: Optional[int]=None
 
-def calculer_totaux(lignes_data, tva_taux):
-    sous_total = sum(l.quantite * l.prix_unitaire for l in lignes_data)
-    tva = round(sous_total * tva_taux / 100, 3)
-    total_ttc = round(sous_total + tva, 3)
-    return sous_total, tva, total_ttc
+class InvoiceCreate(BaseModel):
+    client_id: int; type: str="facture"
+    date_emission: date; date_echeance: Optional[date]=None
+    tva_taux: float=19; notes: Optional[str]=""
+    lignes: list[LigneIn]
 
+class InvoiceUpdate(BaseModel):
+    statut: Optional[str]=None; date_echeance: Optional[date]=None
+    notes: Optional[str]=None; tva_taux: Optional[float]=None
+    lignes: Optional[list[LigneIn]]=None
 
-def update_statut_invoice(invoice: Invoice):
-    if invoice.total_paye <= 0:
-        if invoice.statut not in [InvoiceStatut.brouillon, InvoiceStatut.annulee]:
-            invoice.statut = InvoiceStatut.envoyee
-    elif invoice.total_paye >= invoice.total_ttc:
-        invoice.statut = InvoiceStatut.payee
-    else:
-        invoice.statut = InvoiceStatut.partiellement_payee
-    invoice.solde_restant = round(invoice.total_ttc - invoice.total_paye, 3)
+class PaymentCreate(BaseModel):
+    invoice_id: int; client_id: int; montant: float
+    mode: str="especes"; date_paiement: date
+    reference: Optional[str]=None; notes: Optional[str]=None
 
+def _calc(lignes, tva_taux):
+    st=sum(l.quantite*l.prix_unitaire for l in lignes)
+    tva=round(st*tva_taux/100,3); return st,tva,round(st+tva,3)
 
-@router.post("/", response_model=InvoiceResponse)
-def create_invoice(
-    inv_in: InvoiceCreate,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    numero = generer_numero_facture(db, inv_in.type)
-    sous_total, tva, total_ttc = calculer_totaux(inv_in.lignes, inv_in.tva_taux)
+def _update_statut(inv):
+    if inv.total_paye<=0:
+        if inv.statut not in [InvoiceStatut.brouillon,InvoiceStatut.annulee]: inv.statut=InvoiceStatut.envoyee
+    elif inv.total_paye>=inv.total_ttc: inv.statut=InvoiceStatut.payee
+    else: inv.statut=InvoiceStatut.partiellement_payee
+    inv.solde_restant=round(inv.total_ttc-inv.total_paye,3)
 
-    invoice = Invoice(
-        numero=numero,
-        type=inv_in.type,
-        client_id=inv_in.client_id,
-        date_emission=inv_in.date_emission,
-        date_echeance=inv_in.date_echeance,
-        tva_taux=inv_in.tva_taux,
-        notes=inv_in.notes,
-        sous_total=sous_total,
-        tva=tva,
-        total_ttc=total_ttc,
-        total_paye=0.0,
-        solde_restant=total_ttc,
-    )
-    db.add(invoice)
-    db.flush()
+def _iout(inv,db):
+    lignes=db.query(InvoiceLigne).filter(InvoiceLigne.invoice_id==inv.id).all()
+    return {"id":inv.id,"numero":inv.numero,"type":str(inv.type.value if hasattr(inv.type,"value") else inv.type),"statut":str(inv.statut.value if hasattr(inv.statut,"value") else inv.statut),"client_id":inv.client_id,"date_emission":str(inv.date_emission),"date_echeance":str(inv.date_echeance) if inv.date_echeance else None,"notes":inv.notes,"sous_total":inv.sous_total,"tva":inv.tva,"tva_taux":inv.tva_taux,"total_ttc":inv.total_ttc,"total_paye":inv.total_paye,"solde_restant":inv.solde_restant,"created_at":str(inv.created_at),"lignes":[{"id":l.id,"designation":l.designation,"quantite":l.quantite,"prix_unitaire":l.prix_unitaire,"total":l.total,"produit_id":l.produit_id} for l in lignes]}
 
-    for l in inv_in.lignes:
-        ligne = InvoiceLigne(
-            invoice_id=invoice.id,
-            designation=l.designation,
-            quantite=l.quantite,
-            prix_unitaire=l.prix_unitaire,
-            total=round(l.quantite * l.prix_unitaire, 3),
-            produit_id=l.produit_id,
-        )
-        db.add(ligne)
+@router.post("/")
+def create_invoice(body:InvoiceCreate, db:Session=Depends(get_db), u:User=Depends(get_current_user)):
+    numero=generer_numero_facture(db,body.type)
+    st,tva,ttc=_calc(body.lignes,body.tva_taux)
+    inv=Invoice(numero=numero,type=body.type,client_id=body.client_id,date_emission=body.date_emission,date_echeance=body.date_echeance,tva_taux=body.tva_taux,notes=body.notes or "",sous_total=st,tva=tva,total_ttc=ttc,total_paye=0.0,solde_restant=ttc)
+    db.add(inv); db.flush()
+    for l in body.lignes:
+        db.add(InvoiceLigne(invoice_id=inv.id,designation=l.designation,quantite=l.quantite,prix_unitaire=l.prix_unitaire,total=round(l.quantite*l.prix_unitaire,3),produit_id=l.produit_id))
+    try: log_transaction(db=db,client_id=body.client_id,type=TransactionType.facture_creee,description=f"Facture créée : {numero} - {ttc} TND",user_id=u.id,reference_id=inv.id,reference_type="invoice",montant=ttc)
+    except: pass
+    db.commit(); db.refresh(inv); return _iout(inv,db)
 
-    log_transaction(
-        db=db,
-        client_id=inv_in.client_id,
-        type=TransactionType.facture_creee,
-        description=f"Facture creee : {numero} — {total_ttc} TND",
-        user_id=current_user.id,
-        reference_id=invoice.id,
-        reference_type="invoice",
-        montant=total_ttc,
-    )
+@router.get("/")
+def get_invoices(page:int=Query(1,ge=1),page_size:int=Query(20,ge=1,le=100),client_id:Optional[int]=Query(None),statut:Optional[str]=Query(None),type:Optional[str]=Query(None),search:Optional[str]=Query(None),db:Session=Depends(get_db),u:User=Depends(get_current_user)):
+    q=db.query(Invoice)
+    if client_id: q=q.filter(Invoice.client_id==client_id)
+    if statut: q=q.filter(Invoice.statut==statut)
+    if type: q=q.filter(Invoice.type==type)
+    if search: q=q.filter(Invoice.numero.ilike(f"%{search}%"))
+    total=q.count()
+    return {"total":total,"page":page,"page_size":page_size,"results":[_iout(inv,db) for inv in q.order_by(Invoice.created_at.desc()).offset((page-1)*page_size).limit(page_size).all()]}
 
-    db.commit()
-    db.refresh(invoice)
-    return invoice
-
-
-@router.get("/", response_model=InvoiceListResponse)
-def get_invoices(
-    page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1, le=100),
-    client_id: Optional[int] = Query(None),
-    statut: Optional[InvoiceStatut] = Query(None),
-    type: Optional[InvoiceType] = Query(None),
-    search: Optional[str] = Query(None),
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    query = db.query(Invoice)
-    if client_id:
-        query = query.filter(Invoice.client_id == client_id)
-    if statut:
-        query = query.filter(Invoice.statut == statut)
-    if type:
-        query = query.filter(Invoice.type == type)
-    if search:
-        query = query.filter(Invoice.numero.ilike(f"%{search}%"))
-
-    total = query.count()
-    invoices = query.order_by(Invoice.created_at.desc()).offset((page - 1) * page_size).limit(page_size).all()
-    return {"total": total, "page": page, "page_size": page_size, "results": invoices}
-
-
-@router.get("/paiements/", response_model=PaymentListResponse)
-def get_payments(
-    page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1, le=100),
-    client_id: Optional[int] = Query(None),
-    invoice_id: Optional[int] = Query(None),
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    query = db.query(Payment)
-    if client_id:
-        query = query.filter(Payment.client_id == client_id)
-    if invoice_id:
-        query = query.filter(Payment.invoice_id == invoice_id)
-
-    total = query.count()
-    payments = query.order_by(Payment.created_at.desc()).offset((page - 1) * page_size).limit(page_size).all()
-    return {"total": total, "page": page, "page_size": page_size, "results": payments}
-
-
-@router.get("/paiements/{payment_id}", response_model=PaymentResponse)
-def get_payment(
-    payment_id: int,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    payment = db.query(Payment).filter(Payment.id == payment_id).first()
-    if not payment:
-        raise HTTPException(status_code=404, detail="Paiement introuvable")
-    return payment
-
+@router.get("/paiements/")
+def get_payments(page:int=Query(1,ge=1),page_size:int=Query(20,ge=1,le=100),client_id:Optional[int]=Query(None),invoice_id:Optional[int]=Query(None),db:Session=Depends(get_db),u:User=Depends(get_current_user)):
+    q=db.query(Payment)
+    if client_id:  q=q.filter(Payment.client_id==client_id)
+    if invoice_id: q=q.filter(Payment.invoice_id==invoice_id)
+    total=q.count()
+    def pout(p): return {"id":p.id,"numero":p.numero,"invoice_id":p.invoice_id,"client_id":p.client_id,"montant":p.montant,"mode":str(p.mode.value if hasattr(p.mode,"value") else p.mode),"date_paiement":str(p.date_paiement),"reference":p.reference,"notes":p.notes,"created_at":str(p.created_at)}
+    return {"total":total,"page":page,"page_size":page_size,"results":[pout(p) for p in q.order_by(Payment.created_at.desc()).offset((page-1)*page_size).limit(page_size).all()]}
 
 @router.get("/{invoice_id}/pdf")
-def get_invoice_pdf(
-    invoice_id: int,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
+def get_pdf(invoice_id:int, db:Session=Depends(get_db), u:User=Depends(get_current_user)):
+    from app.utils.pdf_generator import generate_invoice_pdf
     try:
-        pdf_bytes = generate_invoice_pdf(invoice_id, db)
-        return StreamingResponse(
-            io.BytesIO(pdf_bytes),
-            media_type="application/pdf",
-            headers={"Content-Disposition": f"inline; filename=facture_{invoice_id}.pdf"}
-        )
-    except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
+        pdf=generate_invoice_pdf(invoice_id,db)
+        inv=db.query(Invoice).filter(Invoice.id==invoice_id).first()
+        fname=f"{inv.numero if inv else invoice_id}.pdf"
+        return StreamingResponse(io.BytesIO(pdf),media_type="application/pdf",headers={"Content-Disposition":f'inline; filename="{fname}"', "Content-Length":str(len(pdf)),"Access-Control-Expose-Headers":"Content-Disposition"})
+    except ValueError as e: raise HTTPException(404,str(e))
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur generation PDF: {str(e)}")
+        import traceback; traceback.print_exc(); raise HTTPException(500,f"Erreur PDF: {e}")
 
+@router.get("/{invoice_id}")
+def get_invoice(invoice_id:int, db:Session=Depends(get_db), u:User=Depends(get_current_user)):
+    inv=db.query(Invoice).filter(Invoice.id==invoice_id).first()
+    if not inv: raise HTTPException(404,"Facture introuvable")
+    return _iout(inv,db)
 
-@router.get("/{invoice_id}", response_model=InvoiceResponse)
-def get_invoice(
-    invoice_id: int,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    invoice = db.query(Invoice).filter(Invoice.id == invoice_id).first()
-    if not invoice:
-        raise HTTPException(status_code=404, detail="Facture introuvable")
-    return invoice
-
-
-@router.put("/{invoice_id}", response_model=InvoiceResponse)
-def update_invoice(
-    invoice_id: int,
-    inv_in: InvoiceUpdate,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    invoice = db.query(Invoice).filter(Invoice.id == invoice_id).first()
-    if not invoice:
-        raise HTTPException(status_code=404, detail="Facture introuvable")
-    if invoice.statut == InvoiceStatut.annulee:
-        raise HTTPException(status_code=400, detail="Impossible de modifier une facture annulee")
-
-    if inv_in.statut:
-        if inv_in.statut == InvoiceStatut.annulee:
-            log_transaction(
-                db=db,
-                client_id=invoice.client_id,
-                type=TransactionType.facture_annulee,
-                description=f"Facture annulee : {invoice.numero}",
-                user_id=current_user.id,
-                reference_id=invoice.id,
-                reference_type="invoice",
-            )
-        invoice.statut = inv_in.statut
-
-    if inv_in.date_echeance:
-        invoice.date_echeance = inv_in.date_echeance
-    if inv_in.notes is not None:
-        invoice.notes = inv_in.notes
-
-    if inv_in.lignes is not None:
-        db.query(InvoiceLigne).filter(InvoiceLigne.invoice_id == invoice_id).delete()
-        tva_taux = inv_in.tva_taux or invoice.tva_taux
-        sous_total, tva, total_ttc = calculer_totaux(inv_in.lignes, tva_taux)
-        invoice.sous_total = sous_total
-        invoice.tva = tva
-        invoice.tva_taux = tva_taux
-        invoice.total_ttc = total_ttc
-        invoice.solde_restant = round(total_ttc - invoice.total_paye, 3)
-        for l in inv_in.lignes:
-            ligne = InvoiceLigne(
-                invoice_id=invoice.id,
-                designation=l.designation,
-                quantite=l.quantite,
-                prix_unitaire=l.prix_unitaire,
-                total=round(l.quantite * l.prix_unitaire, 3),
-                produit_id=l.produit_id,
-            )
-            db.add(ligne)
-
-        log_transaction(
-            db=db,
-            client_id=invoice.client_id,
-            type=TransactionType.facture_modifiee,
-            description=f"Facture modifiee : {invoice.numero} — nouveau total {total_ttc} TND",
-            user_id=current_user.id,
-            reference_id=invoice.id,
-            reference_type="invoice",
-            montant=total_ttc,
-        )
-
-    db.commit()
-    db.refresh(invoice)
-    return invoice
-
+@router.put("/{invoice_id}")
+def update_invoice(invoice_id:int, body:InvoiceUpdate, db:Session=Depends(get_db), u:User=Depends(get_current_user)):
+    inv=db.query(Invoice).filter(Invoice.id==invoice_id).first()
+    if not inv: raise HTTPException(404,"Introuvable")
+    if inv.statut==InvoiceStatut.annulee: raise HTTPException(400,"Facture annulée")
+    if body.statut:
+        if body.statut=="annulee":
+            try: log_transaction(db=db,client_id=inv.client_id,type=TransactionType.facture_annulee,description=f"Facture annulée : {inv.numero}",user_id=u.id,reference_id=inv.id,reference_type="invoice")
+            except: pass
+        inv.statut=body.statut
+    if body.date_echeance: inv.date_echeance=body.date_echeance
+    if body.notes is not None: inv.notes=body.notes
+    if body.lignes is not None:
+        db.query(InvoiceLigne).filter(InvoiceLigne.invoice_id==invoice_id).delete()
+        tva_taux=body.tva_taux or inv.tva_taux; st,tva,ttc=_calc(body.lignes,tva_taux)
+        inv.sous_total=st; inv.tva=tva; inv.tva_taux=tva_taux; inv.total_ttc=ttc
+        inv.solde_restant=round(ttc-inv.total_paye,3)
+        for l in body.lignes:
+            db.add(InvoiceLigne(invoice_id=inv.id,designation=l.designation,quantite=l.quantite,prix_unitaire=l.prix_unitaire,total=round(l.quantite*l.prix_unitaire,3),produit_id=l.produit_id))
+    db.commit(); db.refresh(inv); return _iout(inv,db)
 
 @router.delete("/{invoice_id}")
-def delete_invoice(
-    invoice_id: int,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    invoice = db.query(Invoice).filter(Invoice.id == invoice_id).first()
-    if not invoice:
-        raise HTTPException(status_code=404, detail="Facture introuvable")
-    db.delete(invoice)
-    db.commit()
-    return {"message": "Facture supprimee"}
+def delete_invoice(invoice_id:int, db:Session=Depends(get_db), u:User=Depends(get_current_user)):
+    inv=db.query(Invoice).filter(Invoice.id==invoice_id).first()
+    if not inv: raise HTTPException(404,"Introuvable")
+    db.delete(inv); db.commit(); return {"message":"Supprimée"}
 
+@router.post("/paiements/")
+def create_payment(body:PaymentCreate, db:Session=Depends(get_db), u:User=Depends(get_current_user)):
+    inv=db.query(Invoice).filter(Invoice.id==body.invoice_id).first()
+    if not inv: raise HTTPException(404,"Facture introuvable")
+    if inv.statut==InvoiceStatut.annulee: raise HTTPException(400,"Facture annulée")
+    if inv.statut==InvoiceStatut.payee: raise HTTPException(400,"Déjà payée")
+    numero=generer_numero_paiement(db)
+    pay=Payment(numero=numero,invoice_id=body.invoice_id,client_id=body.client_id,montant=body.montant,mode=body.mode,date_paiement=body.date_paiement,reference=body.reference,notes=body.notes)
+    db.add(pay); inv.total_paye=round(inv.total_paye+body.montant,3); _update_statut(inv)
+    try: log_transaction(db=db,client_id=body.client_id,type=TransactionType.paiement_recu,description=f"Paiement reçu : {numero} - {body.montant} TND",user_id=u.id,reference_id=inv.id,reference_type="invoice",montant=body.montant)
+    except: pass
+    db.commit(); db.refresh(pay)
+    return {"id":pay.id,"numero":pay.numero,"invoice_id":pay.invoice_id,"client_id":pay.client_id,"montant":pay.montant,"mode":str(pay.mode.value if hasattr(pay.mode,"value") else pay.mode),"date_paiement":str(pay.date_paiement),"reference":pay.reference,"notes":pay.notes}
 
-@router.post("/paiements/", response_model=PaymentResponse)
-def create_payment(
-    pay_in: PaymentCreate,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    invoice = db.query(Invoice).filter(Invoice.id == pay_in.invoice_id).first()
-    if not invoice:
-        raise HTTPException(status_code=404, detail="Facture introuvable")
-    if invoice.statut == InvoiceStatut.annulee:
-        raise HTTPException(status_code=400, detail="Impossible de payer une facture annulee")
-    if invoice.statut == InvoiceStatut.payee:
-        raise HTTPException(status_code=400, detail="Facture deja entierement payee")
-
-    numero = generer_numero_paiement(db)
-    payment = Payment(
-        numero=numero,
-        invoice_id=pay_in.invoice_id,
-        client_id=pay_in.client_id,
-        montant=pay_in.montant,
-        mode=pay_in.mode,
-        date_paiement=pay_in.date_paiement,
-        reference=pay_in.reference,
-        notes=pay_in.notes,
-    )
-    db.add(payment)
-
-    invoice.total_paye = round(invoice.total_paye + pay_in.montant, 3)
-    update_statut_invoice(invoice)
-
-    log_transaction(
-        db=db,
-        client_id=pay_in.client_id,
-        type=TransactionType.paiement_recu,
-        description=f"Paiement recu : {numero} — {pay_in.montant} TND ({pay_in.mode})",
-        user_id=current_user.id,
-        reference_id=invoice.id,
-        reference_type="invoice",
-        montant=pay_in.montant,
-    )
-
-    db.commit()
-    db.refresh(payment)
-    return payment
-
-
-@router.delete("/paiements/{payment_id}")
-def delete_payment(
-    payment_id: int,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    payment = db.query(Payment).filter(Payment.id == payment_id).first()
-    if not payment:
-        raise HTTPException(status_code=404, detail="Paiement introuvable")
-
-    invoice = db.query(Invoice).filter(Invoice.id == payment.invoice_id).first()
-    if invoice:
-        invoice.total_paye = round(invoice.total_paye - payment.montant, 3)
-        update_statut_invoice(invoice)
-        log_transaction(
-            db=db,
-            client_id=payment.client_id,
-            type=TransactionType.paiement_supprime,
-            description=f"Paiement supprime : {payment.numero} — {payment.montant} TND",
-            user_id=current_user.id,
-            reference_id=invoice.id,
-            reference_type="invoice",
-            montant=payment.montant,
-        )
-
-    db.delete(payment)
-    db.commit()
-    return {"message": "Paiement supprime"}
+@router.delete("/paiements/{pid}")
+def delete_payment(pid:int, db:Session=Depends(get_db), u:User=Depends(get_current_user)):
+    pay=db.query(Payment).filter(Payment.id==pid).first()
+    if not pay: raise HTTPException(404,"Introuvable")
+    inv=db.query(Invoice).filter(Invoice.id==pay.invoice_id).first()
+    if inv:
+        inv.total_paye=round(inv.total_paye-pay.montant,3); _update_statut(inv)
+        try: log_transaction(db=db,client_id=pay.client_id,type=TransactionType.paiement_supprime,description=f"Paiement supprimé : {pay.numero}",user_id=u.id,reference_id=inv.id,reference_type="invoice",montant=pay.montant)
+        except: pass
+    db.delete(pay); db.commit(); return {"message":"Supprimé"}

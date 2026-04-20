@@ -1,203 +1,151 @@
-import { useEffect, useState, useCallback } from "react"
+import { useEffect, useState } from "react"
 import API from "../../api"
 import Modal from "../../components/ui/Modal"
-import Badge from "../../components/ui/Badge"
-import { formatDateTime } from "../../utils/helpers"
 
-const MODULES = [
-  { key: "clients", label: "Clients" },
-  { key: "inventaire", label: "Inventaire" },
-  { key: "factures", label: "Factures" },
-  { key: "paiements", label: "Paiements" },
-  { key: "tickets", label: "Tickets" },
-  { key: "documents", label: "Documents" },
-  { key: "transactions", label: "Transactions" },
+const ALL_PERMS = [
+  {key:"clients",      label:"Clients",      icon:"👥"},
+  {key:"inventaire",   label:"Inventaire",   icon:"📦"},
+  {key:"factures",     label:"Factures",     icon:"🧾"},
+  {key:"paiements",    label:"Paiements",    icon:"💰"},
+  {key:"tickets",      label:"Tickets",      icon:"🎫"},
+  {key:"documents",    label:"Documents",    icon:"📁"},
+  {key:"transactions", label:"Transactions", icon:"📋"},
+  {key:"finance",      label:"Finance",      icon:"💳"},
+  {key:"employes",     label:"Employés",     icon:"👔"},
+  {key:"ressources",   label:"Ressources",   icon:"🚗"},
 ]
 
-const emptyForm = {
-  full_name: "",
-  email: "",
-  password: "",
-  is_admin: false,
-  permissions: {
-    clients: false,
-    inventaire: false,
-    factures: false,
-    paiements: false,
-    tickets: false,
-    documents: false,
-    transactions: false,
-  },
+const EMPTY_FORM = {
+  full_name:"", email:"", password:"", is_admin:false, is_commercial:false,
+  permissions: Object.fromEntries(ALL_PERMS.map(p=>[p.key,false]))
 }
 
 export default function AdminUsers() {
-  const [users, setUsers] = useState([])
-  const [loading, setLoading] = useState(true)
-  const [modalOpen, setModalOpen] = useState(false)
-  const [editUser, setEditUser] = useState(null)
-  const [form, setForm] = useState(emptyForm)
-  const [saving, setSaving] = useState(false)
+  const [users,setUsers] = useState([])
+  const [open,setOpen]   = useState(false)
+  const [editUser,setEditUser] = useState(null)
+  const [form,setForm]   = useState(EMPTY_FORM)
+  const [saving,setSaving] = useState(false)
 
-  const fetchUsers = useCallback(async () => {
-    setLoading(true)
-    try {
-      const { data } = await API.get("/admin/users")
-      setUsers(data)
-    } finally {
-      setLoading(false)
-    }
-  }, [])
-
-  useEffect(() => { fetchUsers() }, [fetchUsers])
-
-  const openCreate = () => {
-    setEditUser(null)
-    setForm(emptyForm)
-    setModalOpen(true)
+  const load = async()=>{
+    try { const {data}=await API.get("/admin/users"); setUsers(data||[]) }
+    catch {}
   }
+  useEffect(()=>{ load() },[])
 
-  const openEdit = (user) => {
-    setEditUser(user)
-    setForm({
-      full_name: user.full_name,
-      email: user.email,
-      password: "",
-      is_admin: user.is_admin,
-      permissions: {
-        clients: user.permissions?.clients || false,
-        inventaire: user.permissions?.inventaire || false,
-        factures: user.permissions?.factures || false,
-        paiements: user.permissions?.paiements || false,
-        tickets: user.permissions?.tickets || false,
-        documents: user.permissions?.documents || false,
-        transactions: user.permissions?.transactions || false,
-      },
-    })
-    setModalOpen(true)
+  const openCreate = ()=>{
+    setForm(EMPTY_FORM); setEditUser(null); setOpen(true)
   }
-
-  const handleSave = async () => {
-    setSaving(true)
-    try {
-      const payload = {
-        full_name: form.full_name,
-        email: form.email,
-        is_admin: form.is_admin,
-        permissions: form.permissions,
-      }
-      if (form.password) payload.password = form.password
-      if (editUser) {
-        await API.put("/admin/users/" + editUser.id, payload)
-      } else {
-        if (!form.password) { alert("Le mot de passe est requis"); setSaving(false); return }
-        await API.post("/admin/users", { ...payload, password: form.password })
-      }
-      setModalOpen(false)
-      fetchUsers()
-    } catch (err) {
-      alert(err.response?.data?.detail || "Erreur")
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const handleToggle = async (user) => {
-    await API.patch("/admin/users/" + user.id + "/toggle")
-    fetchUsers()
-  }
-
-  const handleDelete = async (user) => {
-    if (!window.confirm("Supprimer " + user.full_name + " ?")) return
-    await API.delete("/admin/users/" + user.id)
-    fetchUsers()
+  const openEdit = (u)=>{
+    const perms = Object.fromEntries(ALL_PERMS.map(p=>[p.key,Boolean(u.permissions?.[p.key])]))
+    setForm({full_name:u.full_name,email:u.email,password:"",
+             is_admin:u.is_admin,is_commercial:Boolean(u.is_commercial),permissions:perms})
+    setEditUser(u); setOpen(true)
   }
 
   const togglePerm = (key) => {
-    setForm({
-      ...form,
-      permissions: { ...form.permissions, [key]: !form.permissions[key] },
-    })
+    if(form.is_admin) return // admin a tout
+    setForm(f=>({...f,permissions:{...f.permissions,[key]:!f.permissions[key]}}))
   }
 
-  const toggleAll = (val) => {
-    const perms = {}
-    MODULES.forEach((m) => { perms[m.key] = val })
-    setForm({ ...form, permissions: perms })
+  const setAllPerms = (val) => {
+    if(form.is_admin) return
+    setForm(f=>({...f,permissions:Object.fromEntries(ALL_PERMS.map(p=>[p.key,val]))}))
+  }
+
+  const save = async()=>{
+    if(!form.full_name||!form.email){alert("Nom et email requis");return}
+    if(!editUser&&!form.password){alert("Mot de passe requis");return}
+    setSaving(true)
+    try {
+      const body={
+        full_name:form.full_name, email:form.email,
+        is_admin:form.is_admin, is_commercial:form.is_commercial,
+        permissions: form.is_admin
+          ? Object.fromEntries(ALL_PERMS.map(p=>[p.key,true]))
+          : form.permissions
+      }
+      if(form.password) body.password=form.password
+      if(!editUser) body.password=form.password
+      if(editUser) await API.put(`/admin/users/${editUser.id}`,body)
+      else         await API.post("/admin/users",body)
+      setOpen(false); load()
+    } catch(e){ alert(e.response?.data?.detail||"Erreur") }
+    finally{ setSaving(false) }
+  }
+
+  const del = async(id)=>{
+    if(!confirm("Supprimer cet utilisateur ?")) return
+    await API.delete(`/admin/users/${id}`); load()
+  }
+
+  const toggle = async(id)=>{
+    await API.patch(`/admin/users/${id}/toggle`); load()
+  }
+
+  const permsGranted = (u) => {
+    if(u.is_admin) return ALL_PERMS.length
+    return ALL_PERMS.filter(p=>Boolean(u.permissions?.[p.key])).length
   }
 
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Administration</h1>
-          <p className="text-gray-500 dark:text-gray-400 mt-1">Gestion des utilisateurs et permissions</p>
+          <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Utilisateurs</h1>
+          <p className="text-gray-500 text-sm">{users.length} utilisateur(s)</p>
         </div>
-        <button onClick={openCreate} className="btn-primary">+ Nouvel Utilisateur</button>
+        <button onClick={openCreate} className="btn-primary">+ Nouvel utilisateur</button>
       </div>
 
       <div className="card p-0 overflow-hidden">
         <table className="table">
           <thead>
-            <tr>
-              <th>Utilisateur</th>
-              <th>Role</th>
-              <th>Modules autorises</th>
-              <th>Statut</th>
-              <th>Cree le</th>
-              <th>Actions</th>
-            </tr>
+            <tr><th>Utilisateur</th><th>Email</th><th>Rôle</th><th>Permissions</th><th>Statut</th><th></th></tr>
           </thead>
           <tbody>
-            {loading ? (
-              <tr><td colSpan={6} className="text-center py-12 text-gray-400">Chargement...</td></tr>
-            ) : users.length === 0 ? (
-              <tr><td colSpan={6} className="text-center py-12 text-gray-400">Aucun utilisateur</td></tr>
-            ) : users.map((u) => (
+            {users.map(u=>(
               <tr key={u.id}>
                 <td>
-                  <div className="font-medium text-gray-900 dark:text-white">{u.full_name}</div>
-                  <div className="text-xs text-gray-400">{u.email}</div>
+                  <div className="flex items-center gap-2.5">
+                    <div className={`w-8 h-8 rounded-lg flex items-center justify-center text-white text-xs font-bold ${u.is_admin?"bg-purple-600":u.is_commercial?"bg-blue-600":"bg-gray-500"}`}>
+                      {u.full_name?.charAt(0)?.toUpperCase()||"U"}
+                    </div>
+                    <span className="font-medium text-gray-900 dark:text-white">{u.full_name}</span>
+                  </div>
+                </td>
+                <td className="text-gray-500 text-sm">{u.email}</td>
+                <td>
+                  <div className="flex gap-1 flex-wrap">
+                    {u.is_admin && <span className="text-xs bg-purple-100 text-purple-700 px-2 py-0.5 rounded-lg font-medium">Admin</span>}
+                    {u.is_commercial && !u.is_admin && <span className="text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-lg font-medium">Commercial</span>}
+                    {!u.is_admin && !u.is_commercial && <span className="text-xs bg-gray-100 text-gray-600 px-2 py-0.5 rounded-lg">Utilisateur</span>}
+                  </div>
                 </td>
                 <td>
                   {u.is_admin ? (
-                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-purple-100 dark:bg-purple-900/30 text-purple-800 dark:text-purple-300">
-                      Admin
-                    </span>
+                    <span className="text-xs text-green-600 font-medium">✓ Accès total</span>
                   ) : (
-                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300">
-                      Utilisateur
-                    </span>
-                  )}
-                </td>
-                <td>
-                  {u.is_admin ? (
-                    <span className="text-xs text-purple-600 dark:text-purple-400 font-medium">Tous les modules</span>
-                  ) : (
-                    <div className="flex flex-wrap gap-1">
-                      {MODULES.filter((m) => u.permissions?.[m.key]).map((m) => (
-                        <span key={m.key} className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300">
-                          {m.label}
+                    <div className="flex flex-wrap gap-1 max-w-[260px]">
+                      {ALL_PERMS.map(p=>(
+                        <span key={p.key} title={p.label}
+                          className={`text-xs px-1.5 py-0.5 rounded font-medium transition-colors ${u.permissions?.[p.key]?"bg-green-100 text-green-700":"bg-gray-100 text-gray-400 line-through"}`}>
+                          {p.icon}
                         </span>
                       ))}
-                      {MODULES.filter((m) => u.permissions?.[m.key]).length === 0 && (
-                        <span className="text-xs text-gray-400">Aucun acces</span>
-                      )}
                     </div>
                   )}
                 </td>
                 <td>
-                  <span className={"inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium " + (u.is_active ? "bg-green-100 dark:bg-green-900/30 text-green-800 dark:text-green-300" : "bg-red-100 dark:bg-red-900/30 text-red-800 dark:text-red-300")}>
-                    {u.is_active ? "Actif" : "Inactif"}
-                  </span>
+                  <button onClick={()=>toggle(u.id)}
+                    className={`text-xs px-2.5 py-1 rounded-lg font-medium ${u.is_active?"bg-green-100 text-green-700 hover:bg-green-200":"bg-red-100 text-red-600 hover:bg-red-200"}`}>
+                    {u.is_active?"Actif":"Inactif"}
+                  </button>
                 </td>
-                <td className="text-gray-500 text-sm">{formatDateTime(u.created_at)}</td>
                 <td>
-                  <div className="flex gap-2">
-                    <button onClick={() => openEdit(u)} className="btn-secondary px-3 py-1.5 text-xs">Modifier</button>
-                    <button onClick={() => handleToggle(u)} className={"px-3 py-1.5 text-xs rounded-lg font-medium transition-colors " + (u.is_active ? "bg-yellow-100 dark:bg-yellow-900/20 text-yellow-700 dark:text-yellow-300 hover:bg-yellow-200" : "bg-green-100 dark:bg-green-900/20 text-green-700 dark:text-green-300 hover:bg-green-200")}>
-                      {u.is_active ? "Desactiver" : "Activer"}
-                    </button>
-                    <button onClick={() => handleDelete(u)} className="btn-danger px-3 py-1.5 text-xs">Supprimer</button>
+                  <div className="flex gap-1">
+                    <button onClick={()=>openEdit(u)} className="btn-secondary px-2.5 py-1.5 text-xs">✏️</button>
+                    <button onClick={()=>del(u.id)} className="text-red-400 hover:text-red-600 p-1.5 rounded-lg hover:bg-red-50 transition-colors">🗑</button>
                   </div>
                 </td>
               </tr>
@@ -206,72 +154,77 @@ export default function AdminUsers() {
         </table>
       </div>
 
-      <Modal isOpen={modalOpen} onClose={() => setModalOpen(false)} title={editUser ? "Modifier utilisateur" : "Nouvel utilisateur"} size="lg">
-        <div className="space-y-4">
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label className="label">Nom complet *</label>
-              <input className="input" value={form.full_name} onChange={(e) => setForm({ ...form, full_name: e.target.value })} />
-            </div>
-            <div>
-              <label className="label">Email *</label>
-              <input className="input" type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
-            </div>
-          </div>
-
-          <div>
-            <label className="label">{editUser ? "Nouveau mot de passe (laisser vide = inchange)" : "Mot de passe *"}</label>
-            <input className="input" type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} placeholder={editUser ? "Laisser vide pour ne pas changer" : "Mot de passe"} />
-          </div>
-
-          <div>
-            <label className="label">Role</label>
-            <div className="flex gap-3">
+      {/* Modal */}
+      <Modal isOpen={open} onClose={()=>setOpen(false)}
+        title={editUser?"Modifier l'utilisateur":"Nouvel utilisateur"} size="lg">
+        <div className="space-y-5">
+          {/* Infos de base */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div><label className="label">Nom complet *</label>
+              <input className="input" value={form.full_name} onChange={e=>setForm({...form,full_name:e.target.value})}/></div>
+            <div><label className="label">Email *</label>
+              <input className="input" type="email" value={form.email} onChange={e=>setForm({...form,email:e.target.value})}/></div>
+            <div><label className="label">{editUser?"Nouveau mot de passe (laisser vide = inchangé)":"Mot de passe *"}</label>
+              <input className="input" type="password" value={form.password} onChange={e=>setForm({...form,password:e.target.value})}/></div>
+            <div className="flex gap-4 items-center pt-5">
               <label className="flex items-center gap-2 cursor-pointer">
-                <input type="radio" checked={!form.is_admin} onChange={() => setForm({ ...form, is_admin: false })} className="w-4 h-4" />
-                <span className="text-sm text-gray-700 dark:text-gray-300">Utilisateur</span>
+                <input type="checkbox" className="w-4 h-4 rounded accent-purple-600"
+                  checked={form.is_admin} onChange={e=>{
+                    const v=e.target.checked
+                    setForm(f=>({...f,is_admin:v,permissions:Object.fromEntries(ALL_PERMS.map(p=>[p.key,v]))}))
+                  }}/>
+                <span className="text-sm font-medium text-purple-700">Admin</span>
               </label>
               <label className="flex items-center gap-2 cursor-pointer">
-                <input type="radio" checked={form.is_admin} onChange={() => setForm({ ...form, is_admin: true })} className="w-4 h-4" />
-                <span className="text-sm text-gray-700 dark:text-gray-300">Administrateur (acces total)</span>
+                <input type="checkbox" className="w-4 h-4 rounded accent-blue-600"
+                  checked={form.is_commercial} onChange={e=>setForm({...form,is_commercial:e.target.checked})}/>
+                <span className="text-sm font-medium text-blue-700">Commercial</span>
               </label>
             </div>
           </div>
 
-          {!form.is_admin && (
-            <div>
-              <div className="flex items-center justify-between mb-3">
-                <label className="label mb-0">Permissions par module</label>
+          {/* Permissions */}
+          <div>
+            <div className="flex items-center justify-between mb-3">
+              <label className="label mb-0 font-semibold">
+                Permissions modules {form.is_admin&&<span className="text-green-600 text-xs ml-1">(Admin = accès total)</span>}
+              </label>
+              {!form.is_admin && (
                 <div className="flex gap-2">
-                  <button onClick={() => toggleAll(true)} className="text-xs text-blue-600 hover:underline">Tout autoriser</button>
+                  <button onClick={()=>setAllPerms(true)}  className="text-xs text-green-600 hover:underline">Tout activer</button>
                   <span className="text-gray-300">|</span>
-                  <button onClick={() => toggleAll(false)} className="text-xs text-red-500 hover:underline">Tout refuser</button>
+                  <button onClick={()=>setAllPerms(false)} className="text-xs text-red-500 hover:underline">Tout désactiver</button>
                 </div>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                {MODULES.map((m) => (
-                  <label key={m.key} className={"flex items-center gap-3 p-3 rounded-xl border cursor-pointer transition-colors " + (form.permissions[m.key] ? "border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-900/20" : "border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800")}>
-                    <div className={"w-5 h-5 rounded flex items-center justify-center flex-shrink-0 " + (form.permissions[m.key] ? "bg-blue-600" : "bg-gray-200 dark:bg-gray-700")}>
-                      {form.permissions[m.key] && (
-                        <svg className="w-3 h-3 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
-                        </svg>
-                      )}
-                    </div>
-                    <input type="checkbox" checked={form.permissions[m.key]} onChange={() => togglePerm(m.key)} className="hidden" />
-                    <span className="text-sm font-medium text-gray-700 dark:text-gray-300">{m.label}</span>
-                  </label>
-                ))}
-              </div>
+              )}
             </div>
-          )}
-
-          <div className="flex justify-end gap-3 pt-2">
-            <button onClick={() => setModalOpen(false)} className="btn-secondary">Annuler</button>
-            <button onClick={handleSave} disabled={saving || !form.full_name || !form.email} className="btn-primary">
-              {saving ? "Enregistrement..." : editUser ? "Modifier" : "Creer"}
-            </button>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {ALL_PERMS.map(p=>{
+                const active = form.is_admin || form.permissions[p.key]
+                return (
+                  <button key={p.key} type="button" onClick={()=>togglePerm(p.key)}
+                    className={["flex items-center gap-2 p-2.5 rounded-xl border-2 text-left transition-all text-sm",
+                      active
+                        ? "border-blue-400 bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-300"
+                        : "border-gray-200 dark:border-gray-700 text-gray-400 hover:border-gray-300",
+                      form.is_admin ? "opacity-60 cursor-not-allowed" : "cursor-pointer"
+                    ].join(" ")}>
+                    <span className="text-base">{p.icon}</span>
+                    <div>
+                      <p className="font-medium text-xs">{p.label}</p>
+                      <p className="text-[9px] text-gray-400">{active?"Autorisé":"Refusé"}</p>
+                    </div>
+                    <span className={`ml-auto text-xs ${active?"text-green-500":"text-gray-300"}`}>{active?"✓":"✗"}</span>
+                  </button>
+                )
+              })}
+            </div>
           </div>
+        </div>
+        <div className="flex justify-end gap-3 mt-5 pt-4 border-t border-gray-100 dark:border-gray-800">
+          <button onClick={()=>setOpen(false)} className="btn-secondary">Annuler</button>
+          <button onClick={save} disabled={saving} className="btn-primary min-w-[140px]">
+            {saving?"Enregistrement...":editUser?"Modifier":"Créer l'utilisateur"}
+          </button>
         </div>
       </Modal>
     </div>

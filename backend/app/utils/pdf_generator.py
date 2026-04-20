@@ -1,299 +1,187 @@
+"""PDF Factures - canvas ReportLab pur, zéro Paragraph"""
 import io
-import os
-import qrcode
-from reportlab.lib.pagesizes import A4
-from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-from reportlab.lib.units import mm
-from reportlab.lib import colors
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, HRFlowable
-from reportlab.platypus import Image as RLImage
-from reportlab.lib.enums import TA_RIGHT, TA_CENTER, TA_LEFT
-from sqlalchemy.orm import Session
-from app.models.invoice import Invoice
-from app.models.client import Client
-from app.models.settings import CompanySettings
 
+def generate_invoice_pdf(invoice_id: int, db) -> bytes:
+    from reportlab.pdfgen import canvas
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.units import mm
+    from reportlab.lib import colors
 
-PRIMARY = colors.HexColor("#0284c7")
-DARK = colors.HexColor("#1e293b")
-GRAY = colors.HexColor("#64748b")
-LIGHT = colors.HexColor("#f8fafc")
-BORDER = colors.HexColor("#e2e8f0")
-SUCCESS = colors.HexColor("#16a34a")
-WARNING = colors.HexColor("#d97706")
-DANGER = colors.HexColor("#dc2626")
+    from app.models.invoice import Invoice, InvoiceLigne
+    from app.models.client import Client
+    from app.models.settings import CompanySettings
 
+    inv = db.query(Invoice).filter(Invoice.id == invoice_id).first()
+    if not inv: raise ValueError(f"Facture {invoice_id} introuvable")
 
-def get_statut_color(statut):
-    return {
-        "payee": SUCCESS,
-        "partiellement_payee": WARNING,
-        "annulee": DANGER,
-        "envoyee": PRIMARY,
-        "brouillon": GRAY,
-    }.get(statut, GRAY)
-
-
-def get_statut_label(statut):
-    return {
-        "payee": "PAYEE",
-        "partiellement_payee": "PARTIELLEMENT PAYEE",
-        "annulee": "ANNULEE",
-        "envoyee": "ENVOYEE",
-        "brouillon": "BROUILLON",
-        "devis": "DEVIS",
-    }.get(statut, statut.upper())
-
-
-def generate_invoice_pdf(invoice_id: int, db: Session) -> bytes:
-    invoice = db.query(Invoice).filter(Invoice.id == invoice_id).first()
-    if not invoice:
-        raise ValueError("Facture introuvable")
-
-    client = db.query(Client).filter(Client.id == invoice.client_id).first()
+    client  = db.query(Client).filter(Client.id == inv.client_id).first() if inv.client_id else None
     company = db.query(CompanySettings).first()
 
-    if not company:
-        company = CompanySettings(company_name="Mon Entreprise", currency="TND")
+    def gs(obj, attr, default=""):
+        try: v = getattr(obj, attr, None); return str(v) if v is not None else default
+        except: return default
 
-    buffer = io.BytesIO()
-    doc = SimpleDocTemplate(
-        buffer,
-        pagesize=A4,
-        rightMargin=15*mm,
-        leftMargin=15*mm,
-        topMargin=15*mm,
-        bottomMargin=15*mm,
-    )
+    co_name   = gs(company,"company_name","Mon Entreprise")
+    co_addr   = gs(company,"company_address")
+    co_phone  = gs(company,"company_phone")
+    co_email  = gs(company,"company_email")
+    co_tax    = gs(company,"tax_number")
+    co_rne    = gs(company,"rne")
+    co_bank   = gs(company,"bank_name")
+    co_rib    = gs(company,"bank_rib")
+    co_iban   = gs(company,"bank_iban")
+    co_footer = gs(company,"invoice_footer") or f"Merci pour votre confiance — {co_name}"
+    currency  = gs(company,"currency","TND")
 
-    styles = getSampleStyleSheet()
-    story = []
-
-    # ─── HEADER ──────────────────────────────────────────
-    header_data = []
-
-    # Logo
-    logo_cell = []
-    if company.company_logo_path and os.path.exists(company.company_logo_path):
-        try:
-            logo = RLImage(company.company_logo_path, width=40*mm, height=20*mm)
-            logo_cell.append(logo)
-        except:
-            pass
-    logo_cell.append(Paragraph(
-        f'<font size="16" color="#0284c7"><b>{company.company_name}</b></font>',
-        ParagraphStyle("logo", fontName="Helvetica-Bold", fontSize=16, textColor=PRIMARY)
-    ))
-
-    # Company info
-    company_info = f"""
-    <font size="8" color="#64748b">
-    {company.company_address or ""}<br/>
-    {("Tel: " + company.company_phone) if company.company_phone else ""}<br/>
-    {("Email: " + company.company_email) if company.company_email else ""}<br/>
-    {("MF: " + company.tax_number) if company.tax_number else ""}<br/>
-    {("RNE: " + company.rne) if company.rne else ""}
-    </font>
-    """
-
-    # Invoice title + number
-    doc_type = "DEVIS" if invoice.type == "devis" else "FACTURE"
-    invoice_title = f"""
-    <font size="22" color="#0284c7"><b>{doc_type}</b></font><br/>
-    <font size="11" color="#1e293b"><b>{invoice.numero}</b></font>
-    """
-
-    header_table = Table([
-        [
-            Paragraph("\n".join([p.getPlainText() if hasattr(p, 'getPlainText') else str(p) for p in logo_cell]), ParagraphStyle("logo2", fontName="Helvetica-Bold", fontSize=14, textColor=PRIMARY)),
-            Paragraph(company_info.strip(), ParagraphStyle("company", fontName="Helvetica", fontSize=8, textColor=GRAY, leading=12)),
-            Paragraph(invoice_title.strip(), ParagraphStyle("title", fontName="Helvetica-Bold", fontSize=22, textColor=PRIMARY, alignment=TA_RIGHT)),
-        ]
-    ], colWidths=[55*mm, 75*mm, 55*mm])
-
-    header_table.setStyle(TableStyle([
-        ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ("ALIGN", (2, 0), (2, 0), "RIGHT"),
-    ]))
-
-    story.append(header_table)
-    story.append(Spacer(1, 4*mm))
-    story.append(HRFlowable(width="100%", thickness=2, color=PRIMARY))
-    story.append(Spacer(1, 4*mm))
-
-    # ─── CLIENT + META ────────────────────────────────────
     if client:
-        client_name = client.nom_pos if client.type == "pos" else f"{client.prenom or ''} {client.nom or ''}".strip()
-        client_info = f"""<b>Facture a :</b><br/>
-<b><font size="11">{client_name}</font></b><br/>"""
-        if client.adresse:
-            client_info += f"{client.adresse}<br/>"
-        if client.telephone:
-            client_info += f"Tel: {client.telephone}<br/>"
-        if client.email:
-            client_info += f"Email: {client.email}<br/>"
-        if client.matricule_fiscale:
-            client_info += f"MF: {client.matricule_fiscale}<br/>"
-        if client.rne:
-            client_info += f"RNE: {client.rne}"
+        cl_name  = client.nom_pos or client.code_pos or f"POS #{client.id}" if str(client.type)=="pos" else (f"{client.prenom or ''} {client.nom or ''}".strip() or f"Client #{client.id}")
+        cl_addr  = gs(client,"adresse"); cl_phone = gs(client,"telephone")
+        cl_email = gs(client,"email");   cl_mf    = gs(client,"matricule_fiscale")
     else:
-        client_info = "Client inconnu"
+        cl_name = "Client inconnu"; cl_addr = cl_phone = cl_email = cl_mf = ""
 
-    statut_color = get_statut_color(invoice.statut)
-    statut_label = get_statut_label(invoice.type if invoice.type == "devis" else invoice.statut)
+    doc_type  = "DEVIS" if str(inv.type)=="devis" else "FACTURE"
+    doc_num   = gs(inv,"numero",f"#{inv.id}")
+    statut    = str(inv.statut.value if hasattr(inv.statut,"value") else inv.statut)
+    tva_taux  = float(inv.tva_taux or 0)
+    sous_total= float(inv.sous_total or 0)
+    tva_amt   = float(inv.tva or 0)
+    total_ttc = float(inv.total_ttc or 0)
+    total_pay = float(inv.total_paye or 0)
+    solde     = float(inv.solde_restant or 0)
 
-    meta_info = f"""
-<b>Date d'emission :</b> {invoice.date_emission}<br/>
-{f"<b>Date d'echeance :</b> {invoice.date_echeance}<br/>" if invoice.date_echeance else ""}
-<b>TVA :</b> {invoice.tva_taux}%<br/>
-<b>Devise :</b> {company.currency}
-"""
+    lignes = db.query(InvoiceLigne).filter(InvoiceLigne.invoice_id == invoice_id).all()
 
-    client_meta = Table([
-        [
-            Paragraph(client_info, ParagraphStyle("client", fontName="Helvetica", fontSize=9, leading=14)),
-            Paragraph(meta_info.strip(), ParagraphStyle("meta", fontName="Helvetica", fontSize=9, leading=14)),
-            Paragraph(f'<font color="white"><b>{statut_label}</b></font>',
-                      ParagraphStyle("statut", fontName="Helvetica-Bold", fontSize=9, alignment=TA_CENTER, textColor=colors.white)),
-        ]
-    ], colWidths=[75*mm, 65*mm, 45*mm])
+    C_PRIM  = colors.HexColor("#0284c7")
+    C_DARK  = colors.HexColor("#1e293b")
+    C_GRAY  = colors.HexColor("#64748b")
+    C_LIGHT = colors.HexColor("#f8fafc")
+    C_BORD  = colors.HexColor("#e2e8f0")
+    C_GREEN = colors.HexColor("#16a34a")
+    C_YEL   = colors.HexColor("#d97706")
+    C_RED   = colors.HexColor("#dc2626")
+    C_WHITE = colors.white
 
-    client_meta.setStyle(TableStyle([
-        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("BACKGROUND", (2, 0), (2, 0), statut_color),
-        ("ROUNDEDCORNERS", [4, 4, 4, 4]),
-        ("TOPPADDING", (2, 0), (2, 0), 8),
-        ("BOTTOMPADDING", (2, 0), (2, 0), 8),
-        ("BOX", (0, 0), (0, 0), 0.5, BORDER),
-        ("BOX", (1, 0), (1, 0), 0.5, BORDER),
-        ("TOPPADDING", (0, 0), (1, 0), 8),
-        ("BOTTOMPADDING", (0, 0), (1, 0), 8),
-        ("LEFTPADDING", (0, 0), (1, 0), 8),
-        ("RIGHTPADDING", (0, 0), (1, 0), 8),
-    ]))
+    ST_COL = {"payee":C_GREEN,"partiellement_payee":C_YEL,"annulee":C_RED,"envoyee":C_PRIM,"brouillon":C_GRAY}
+    ST_LBL = {"payee":"PAYÉE","partiellement_payee":"PART. PAYÉE","annulee":"ANNULÉE","envoyee":"ENVOYÉE","brouillon":"BROUILLON"}
 
-    story.append(client_meta)
-    story.append(Spacer(1, 6*mm))
+    buf = io.BytesIO()
+    W, H = A4
+    c = canvas.Canvas(buf, pagesize=A4)
+    L = 15*mm; R = W-15*mm; CW = R-L
 
-    # ─── LIGNES TABLE ────────────────────────────────────
-    ligne_data = [[
-        Paragraph("<b>Designation</b>", ParagraphStyle("th", fontName="Helvetica-Bold", fontSize=9, textColor=colors.white)),
-        Paragraph("<b>Qte</b>", ParagraphStyle("th", fontName="Helvetica-Bold", fontSize=9, textColor=colors.white, alignment=TA_CENTER)),
-        Paragraph("<b>Prix unitaire</b>", ParagraphStyle("th", fontName="Helvetica-Bold", fontSize=9, textColor=colors.white, alignment=TA_RIGHT)),
-        Paragraph("<b>Total HT</b>", ParagraphStyle("th", fontName="Helvetica-Bold", fontSize=9, textColor=colors.white, alignment=TA_RIGHT)),
-    ]]
+    # ── HEADER ──────────────────────────────────────────────
+    c.setFillColor(C_PRIM)
+    c.rect(0, H-26*mm, W, 26*mm, fill=1, stroke=0)
+    c.setFillColor(C_WHITE)
+    c.setFont("Helvetica-Bold", 16); c.drawString(L, H-14*mm, co_name)
+    c.setFont("Helvetica-Bold", 14); c.drawRightString(R, H-11*mm, doc_type)
+    c.setFont("Helvetica", 10);      c.drawRightString(R, H-20*mm, doc_num)
 
-    for i, ligne in enumerate(invoice.lignes):
-        bg = LIGHT if i % 2 == 0 else colors.white
-        ligne_data.append([
-            Paragraph(ligne.designation, ParagraphStyle("td", fontName="Helvetica", fontSize=9)),
-            Paragraph(str(ligne.quantite), ParagraphStyle("td", fontName="Helvetica", fontSize=9, alignment=TA_CENTER)),
-            Paragraph(f"{ligne.prix_unitaire:.3f} {company.currency}", ParagraphStyle("td", fontName="Helvetica", fontSize=9, alignment=TA_RIGHT)),
-            Paragraph(f"{ligne.total:.3f} {company.currency}", ParagraphStyle("td", fontName="Helvetica", fontSize=9, alignment=TA_RIGHT)),
-        ])
+    y = H-31*mm
+    # ── CO INFO ─────────────────────────────────────────────
+    c.setFont("Helvetica-Bold",8); c.setFillColor(C_DARK)
+    c.drawString(L, y-4*mm, "Émetteur:")
+    c.setFont("Helvetica",7.5); c.setFillColor(C_GRAY)
+    y2 = y-9*mm
+    for line in [x for x in [co_addr, f"Tél: {co_phone}" if co_phone else "", f"Email: {co_email}" if co_email else "", f"MF: {co_tax}" if co_tax else "", f"RNE: {co_rne}" if co_rne else ""] if x]:
+        c.drawString(L, y2, line[:55]); y2 -= 4*mm
 
-    lignes_table = Table(ligne_data, colWidths=[95*mm, 20*mm, 40*mm, 30*mm])
-    lignes_table.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, 0), PRIMARY),
-        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [LIGHT, colors.white]),
-        ("GRID", (0, 0), (-1, -1), 0.5, BORDER),
-        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("TOPPADDING", (0, 0), (-1, -1), 6),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
-        ("LEFTPADDING", (0, 0), (-1, -1), 8),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 8),
-    ]))
+    # ── CLIENT INFO ─────────────────────────────────────────
+    col2 = L + CW*0.52
+    c.setFont("Helvetica-Bold",8); c.setFillColor(C_DARK)
+    c.drawString(col2, y-4*mm, "Facturé à:")
+    c.setFont("Helvetica-Bold",10); c.setFillColor(C_PRIM)
+    c.drawString(col2, y-10*mm, cl_name[:40])
+    c.setFont("Helvetica",7.5); c.setFillColor(C_GRAY)
+    yr = y-15*mm
+    for line in [x for x in [cl_addr, f"Tél: {cl_phone}" if cl_phone else "", f"Email: {cl_email}" if cl_email else "", f"MF: {cl_mf}" if cl_mf else ""] if x]:
+        c.drawString(col2, yr, line[:45]); yr -= 4*mm
 
-    story.append(lignes_table)
-    story.append(Spacer(1, 4*mm))
+    y = min(y2, yr) - 5*mm
 
-    # ─── TOTAUX ───────────────────────────────────────────
-    totaux_data = [
-        ["Sous-total HT", f"{invoice.sous_total:.3f} {company.currency}"],
-        [f"TVA ({invoice.tva_taux}%)", f"{invoice.tva:.3f} {company.currency}"],
-        ["Total TTC", f"{invoice.total_ttc:.3f} {company.currency}"],
-    ]
+    # ── META BAR ────────────────────────────────────────────
+    mh = 13*mm; sc = ST_COL.get(statut, C_GRAY); sl = ST_LBL.get(statut, statut.upper())
+    c.setFillColor(C_LIGHT); c.setStrokeColor(C_BORD)
+    c.rect(L, y-mh, CW, mh, fill=1, stroke=1)
+    bw = 35*mm
+    c.setFillColor(sc); c.rect(R-bw, y-mh, bw, mh, fill=1, stroke=0)
+    c.setFillColor(C_WHITE); c.setFont("Helvetica-Bold",8)
+    c.drawCentredString(R-bw/2, y-mh/2-1.5*mm, sl)
+    c.setFillColor(C_DARK); c.setFont("Helvetica",7.5)
+    mx = L+3*mm; my = y-5*mm
+    c.drawString(mx, my, f"Date: {inv.date_emission}")
+    if inv.date_echeance: c.drawString(mx+55*mm, my, f"Échéance: {inv.date_echeance}")
+    my -= 4.5*mm
+    c.drawString(mx, my, f"TVA: {tva_taux}%   Devise: {currency}")
+    y -= mh+6*mm
 
-    if invoice.total_paye > 0:
-        totaux_data.append(["Deja paye", f"{invoice.total_paye:.3f} {company.currency}"])
-        totaux_data.append(["Solde restant", f"{invoice.solde_restant:.3f} {company.currency}"])
+    # ── TABLE LIGNES ────────────────────────────────────────
+    cw = [CW*0.50, CW*0.12, CW*0.19, CW*0.19]
+    cx = [L]; [cx.append(cx[-1]+w) for w in cw[:-1]]
+    rh = 7.5*mm
+    c.setFillColor(C_PRIM); c.rect(L, y-rh, CW, rh, fill=1, stroke=0)
+    c.setFillColor(C_WHITE); c.setFont("Helvetica-Bold",8)
+    for i,(hdr,w,x) in enumerate(zip(["Désignation","Qté","Prix HT","Total HT"],cw,cx)):
+        if i==0: c.drawString(x+2*mm, y-rh/2-1.5*mm, hdr)
+        else:    c.drawRightString(x+w-2*mm, y-rh/2-1.5*mm, hdr)
+    y -= rh
 
-    totaux_styles = [
-        ("ALIGN", (0, 0), (-1, -1), "RIGHT"),
-        ("FONTNAME", (0, 0), (-1, -1), "Helvetica"),
-        ("FONTSIZE", (0, 0), (-1, -1), 9),
-        ("TOPPADDING", (0, 0), (-1, -1), 4),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 8),
-        ("LEFTPADDING", (0, 0), (-1, -1), 8),
-        ("LINEABOVE", (0, 2), (-1, 2), 1, PRIMARY),
-        ("FONTNAME", (0, 2), (-1, 2), "Helvetica-Bold"),
-        ("FONTSIZE", (0, 2), (-1, 2), 11),
-        ("TEXTCOLOR", (0, 2), (-1, 2), PRIMARY),
-        ("BACKGROUND", (0, 2), (-1, 2), colors.HexColor("#e0f2fe")),
-    ]
+    c.setFont("Helvetica",8)
+    for idx,lg in enumerate(lignes):
+        if y-6.5*mm < 28*mm: c.showPage(); y=H-20*mm
+        bg = C_LIGHT if idx%2==0 else C_WHITE
+        c.setFillColor(bg); c.rect(L, y-6.5*mm, CW, 6.5*mm, fill=1, stroke=0)
+        c.setStrokeColor(C_BORD); c.line(L, y-6.5*mm, R, y-6.5*mm)
+        qty = float(lg.quantite or 0); prix = float(lg.prix_unitaire or 0); tot = float(lg.total or qty*prix)
+        c.setFillColor(C_DARK)
+        c.drawString(cx[0]+2*mm, y-4.5*mm, str(lg.designation or "")[:58])
+        c.drawRightString(cx[1]+cw[1]-2*mm, y-4.5*mm, f"{qty:g}")
+        c.drawRightString(cx[2]+cw[2]-2*mm, y-4.5*mm, f"{prix:.3f}")
+        c.setFont("Helvetica-Bold",8)
+        c.drawRightString(cx[3]+cw[3]-2*mm, y-4.5*mm, f"{tot:.3f} {currency}")
+        c.setFont("Helvetica",8); y -= 6.5*mm
 
-    if invoice.solde_restant > 0 and invoice.total_paye > 0:
-        totaux_styles += [
-            ("FONTNAME", (0, -1), (-1, -1), "Helvetica-Bold"),
-            ("TEXTCOLOR", (0, -1), (-1, -1), WARNING),
-        ]
+    c.setStrokeColor(C_BORD); c.line(L, y, R, y); y -= 6*mm
 
-    totaux_table = Table(totaux_data, colWidths=[125*mm, 60*mm])
-    totaux_table.setStyle(TableStyle(totaux_styles))
+    # ── TOTAUX ──────────────────────────────────────────────
+    tr = R; tl = R-78*mm
+    def tot_row(label, val, bold=False, color=C_DARK, big=False):
+        nonlocal y
+        sz = 10 if big else 8
+        c.setFont("Helvetica-Bold" if bold else "Helvetica", sz)
+        c.setFillColor(C_GRAY);  c.drawRightString(tr-32*mm, y, label)
+        c.setFillColor(color);   c.drawRightString(tr, y, val)
+        y -= 6*mm if not big else 7*mm
 
-    totaux_wrapper = Table([[totaux_table]], colWidths=[185*mm])
-    story.append(totaux_wrapper)
-    story.append(Spacer(1, 8*mm))
+    tot_row("Sous-total HT:", f"{sous_total:.3f} {currency}")
+    tot_row(f"TVA ({tva_taux}%):", f"{tva_amt:.3f} {currency}")
+    c.setStrokeColor(C_PRIM); c.setLineWidth(1); c.line(tl, y+3.5*mm, tr, y+3.5*mm); c.setLineWidth(0.5)
+    c.setFillColor(colors.HexColor("#e0f2fe")); c.rect(tl, y-2*mm, tr-tl, 8.5*mm, fill=1, stroke=0)
+    tot_row("TOTAL TTC:", f"{total_ttc:.3f} {currency}", bold=True, color=C_PRIM, big=True)
+    if total_pay > 0:
+        tot_row("Déjà payé:", f"{total_pay:.3f} {currency}", color=C_GREEN)
+        tot_row("Solde restant:", f"{solde:.3f} {currency}", bold=True, color=C_YEL)
+    y -= 4*mm
 
-    # ─── BANK INFO + QR ──────────────────────────────────
-    bank_info = ""
-    if company.bank_name or company.bank_rib:
-        bank_info = "<b>Informations bancaires :</b><br/>"
-        if company.bank_name:
-            bank_info += f"Banque : {company.bank_name}<br/>"
-        if company.bank_rib:
-            bank_info += f"RIB : {company.bank_rib}<br/>"
-        if company.bank_iban:
-            bank_info += f"IBAN : {company.bank_iban}"
+    # ── BANQUE ──────────────────────────────────────────────
+    if co_bank or co_rib or co_iban:
+        bh = 16*mm
+        c.setFillColor(C_LIGHT); c.setStrokeColor(C_BORD)
+        c.rect(L, y-bh, CW*0.55, bh, fill=1, stroke=1)
+        bx=L+3*mm; by=y-5*mm
+        c.setFont("Helvetica-Bold",7.5); c.setFillColor(C_DARK)
+        c.drawString(bx, by, "Coordonnées bancaires:"); by -= 4*mm
+        c.setFont("Helvetica",7.5); c.setFillColor(C_GRAY)
+        if co_bank:  c.drawString(bx, by, f"Banque: {co_bank}"); by -= 4*mm
+        if co_rib:   c.drawString(bx, by, f"RIB: {co_rib}");    by -= 4*mm
+        if co_iban:  c.drawString(bx, by, f"IBAN: {co_iban}")
+        y -= bh+4*mm
 
-    qr_data = f"{invoice.numero}|{invoice.total_ttc}|{invoice.statut}"
-    qr_img = qrcode.make(qr_data)
-    qr_buffer = io.BytesIO()
-    qr_img.save(qr_buffer, format="PNG")
-    qr_buffer.seek(0)
-    qr = RLImage(qr_buffer, width=25*mm, height=25*mm)
+    # ── FOOTER ──────────────────────────────────────────────
+    c.setStrokeColor(C_BORD); c.line(L, 20*mm, R, 20*mm)
+    c.setFont("Helvetica",7); c.setFillColor(C_GRAY)
+    c.drawCentredString(W/2, 14*mm, co_footer.replace("\n"," ").strip()[:120])
+    c.drawCentredString(W/2, 10*mm, "Document généré automatiquement — STCRM v7.4")
 
-    if bank_info or invoice.notes:
-        bottom_data = [
-            [
-                Paragraph(bank_info or "", ParagraphStyle("bank", fontName="Helvetica", fontSize=8, textColor=GRAY, leading=12)),
-                Paragraph(f"<i>{invoice.notes or ''}</i>", ParagraphStyle("notes", fontName="Helvetica-Oblique", fontSize=8, textColor=GRAY, leading=12)),
-                qr,
-            ]
-        ]
-        bottom_table = Table(bottom_data, colWidths=[70*mm, 80*mm, 35*mm])
-        bottom_table.setStyle(TableStyle([
-            ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ("ALIGN", (2, 0), (2, 0), "RIGHT"),
-            ("BOX", (0, 0), (1, 0), 0.5, BORDER),
-            ("TOPPADDING", (0, 0), (-1, -1), 6),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
-            ("LEFTPADDING", (0, 0), (-1, -1), 8),
-        ]))
-        story.append(bottom_table)
-        story.append(Spacer(1, 4*mm))
-
-    # ─── FOOTER ──────────────────────────────────────────
-    story.append(HRFlowable(width="100%", thickness=0.5, color=BORDER))
-    story.append(Spacer(1, 2*mm))
-
-    footer_text = company.invoice_footer or f"{company.company_name} — Merci pour votre confiance"
-    story.append(Paragraph(
-        f'<font size="7" color="#94a3b8">{footer_text}</font>',
-        ParagraphStyle("footer", fontName="Helvetica", fontSize=7, textColor=GRAY, alignment=TA_CENTER)
-    ))
-
-    doc.build(story)
-    buffer.seek(0)
-    return buffer.read()
+    c.save(); buf.seek(0); return buf.read()

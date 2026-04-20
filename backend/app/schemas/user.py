@@ -11,6 +11,7 @@ class Permissions(BaseModel):
     tickets: bool = False
     documents: bool = False
     transactions: bool = False
+    transferts: bool = False
 
 
 class UserCreate(BaseModel):
@@ -18,6 +19,7 @@ class UserCreate(BaseModel):
     email: EmailStr
     password: str
     is_admin: bool = False
+    is_commercial: bool = False
     permissions: Permissions = Permissions()
 
 
@@ -27,6 +29,7 @@ class UserUpdate(BaseModel):
     password: Optional[str] = None
     is_active: Optional[bool] = None
     is_admin: Optional[bool] = None
+    is_commercial: Optional[bool] = None
     permissions: Optional[Permissions] = None
 
 
@@ -36,10 +39,10 @@ class UserResponse(BaseModel):
     email: str
     is_active: bool
     is_admin: bool
+    is_commercial: bool = False
     permissions: dict
     created_at: datetime
     updated_at: Optional[datetime] = None
-
     class Config:
         from_attributes = True
 

@@ -1,245 +1,270 @@
-import { NavLink, useNavigate } from "react-router-dom"
-import { useState } from "react"
+import { useEffect } from "react"
+import { NavLink, useNavigate, useLocation } from "react-router-dom"
 import useAuthStore from "../../store/authStore"
 
-const nav = [
-  {
-    to: "/",
-    label: "Dashboard",
-    icon: <img src="/dashboard.png" alt="dashboard" style={{ width: 20, height: 20 }} />,
-  },
-  {
-    to: "/clients",
-    label: "Clients",
-    icon: <img src="/clients.png" alt="clients" style={{ width: 20, height: 20 }} />,
-    perm: "clients",
-    children: [
-      { label: "Tous les clients", to: "/clients" },
-      { label: "Nouveau client", action: "new-client" },
-      { label: "Rechercher", action: "search-client" },
-    ],
-  },
-  {
-    to: "/inventaire",
-    label: "Inventaire",
-    icon: <img src="/stock.png" alt="inventaire" style={{ width: 20, height: 20 }} />,
-    perm: "inventaire",
-    children: [
-      { label: "Produits", to: "/inventaire?tab=produits" },
-      { label: "Lots & Series", to: "/inventaire?tab=lots" },
-      { label: "Nouveau produit", action: "new-produit" },
-      { label: "Nouveau lot", action: "new-lot" },
-    ],
-  },
-  {
-    to: "/factures",
-    label: "Factures",
-    icon: <img src="/invoices.png" alt="factures" style={{ width: 20, height: 20 }} />,
-    perm: "factures",
-    children: [
-      { label: "Toutes les factures", to: "/factures" },
-      { label: "Nouvelle facture", action: "new-facture" },
-      { label: "Devis", to: "/factures?type=devis" },
-      { label: "Paiements", to: "/factures?tab=paiements" },
-    ],
-  },
-  {
-    to: "/tickets",
-    label: "Tickets",
-    icon: <img src="/ticket.png" alt="ticket" style={{ width: 20, height: 20 }} />,
-    perm: "tickets",
-    children: [
-      { label: "Tous les tickets", to: "/tickets" },
-      { label: "Nouveau ticket", action: "new-ticket" },
-      { label: "Ouverts", to: "/tickets?statut=ouvert" },
-      { label: "Urgents", to: "/tickets?priorite=urgente" },
-    ],
-  },
-  {
-    to: "/documents",
-    label: "Documents",
-    icon: <img src="/document.png" alt="document" style={{ width: 20, height: 20 }} />,
-    perm: "documents",
-    children: [
-      { label: "Tous les documents", to: "/documents" },
-      { label: "Uploader", action: "new-document" },
-    ],
-  },
-  {
-    to: "/transactions",
-    label: "Transactions",
-    icon: <img src="/transactions.png" alt="transactions" style={{ width: 20, height: 20 }} />,
-    perm: "transactions",
-    children: [
-      { label: "Historique complet", to: "/transactions" },
-    ],
-  },
-]
-
-// Event bus simple pour déclencher les modals depuis le sidebar
+const _ev = {}
 export const sidebarEvents = {
-  listeners: {},
-  on(event, cb) { this.listeners[event] = cb },
-  emit(event) { if (this.listeners[event]) this.listeners[event]() },
+  on:   (e, cb) => { if (!_ev[e]) _ev[e] = []; _ev[e].push(cb) },
+  off:  (e, cb) => { if (_ev[e]) _ev[e] = _ev[e].filter(f => f !== cb) },
+  emit: (e)     => { if (_ev[e]) _ev[e].forEach(cb => cb()) },
 }
 
-export default function Sidebar({ isOpen, onClose }) {
-  const { user, logout } = useAuthStore()
-  const navigate = useNavigate()
-  const [openMenus, setOpenMenus] = useState({})
+// Navigation — perm:null = toujours visible
+// sub:true = action rapide (caché en mode collapsed)
+const SECTIONS = [
+  { label: null, items: [
+    { to: "/", exact: true, icon: "📊", label: "Dashboard" },
+  ]},
+  { label: "Clients", perm: "clients", items: [
+    { to: "/clients", icon: "👥", label: "Clients" },
+    { action: "new-client", path: "/clients", icon: "➕", label: "Nouveau client", sub: true },
+  ]},
+  { label: "Inventaire", perm: "inventaire", items: [
+    { to: "/inventaire", icon: "📦", label: "Stock & Séries" },
+    { action: "new-produit",  path: "/inventaire", icon: "➕", label: "Nouveau produit", sub: true },
+    { action: "new-lot",      path: "/inventaire", icon: "📋", label: "Lot kit",          sub: true },
+    { action: "new-lot-sn",   path: "/inventaire", icon: "🔢", label: "Lot S/N (IMEI)",   sub: true },
+  ]},
+  { label: "Factures", perm: "factures", items: [
+    { to: "/factures", icon: "🧾", label: "Factures & Devis" },
+    { action: "new-facture", path: "/factures", icon: "➕", label: "Nouvelle facture", sub: true },
+    { action: "new-devis",   path: "/factures", icon: "📄", label: "Nouveau devis",   sub: true },
+  ]},
+  { label: "Caisse", perm: "ventes", items: [
+    { to: "/ventes", icon: "🛒", label: "Ventes / Caisse" },
+    { action: "new-vente", path: "/ventes", icon: "➕", label: "Nouvelle vente", sub: true },
+  ]},
+  { label: "Finance", perm: "finance", items: [
+    { to: "/finance", icon: "💳", label: "Finance" },
+    { action: "new-op", path: "/finance", icon: "➕", label: "Nouvelle opération", sub: true },
+  ]},
+  { label: "Support", perm: "tickets", items: [
+    { to: "/tickets", icon: "🎫", label: "Tickets" },
+    { action: "new-ticket", path: "/tickets", icon: "➕", label: "Nouveau ticket", sub: true },
+  ]},
+  { label: "Documents", perm: "documents", items: [
+    { to: "/documents", icon: "📁", label: "Documents" },
+  ]},
+  { label: "Historique", perm: "transactions", items: [
+    { to: "/transactions", icon: "📋", label: "Transactions" },
+  ]},
+  { label: "Employés", perm: "employes", items: [
+    { to: "/employes", icon: "👔", label: "Employés" },
+    { action: "new-employe", path: "/employes", icon: "➕", label: "Nouvel employé", sub: true },
+  ]},
+  { label: "Ressources", perm: "ressources", items: [
+    { to: "/ressources", icon: "🚗", label: "Ressources" },
+    { action: "new-ressource", path: "/ressources", icon: "➕", label: "Nouvelle ressource", sub: true },
+  ]},
+]
 
-  const canAccess = (perm) => {
-    if (!perm) return true
-    if (user?.is_admin) return true
-    return user?.permissions?.[perm] === true
+const ADMIN_ITEMS = [
+  { to: "/settings", icon: "⚙️",  label: "Paramètres" },
+  { to: "/admin",    icon: "🛡️", label: "Utilisateurs" },
+]
+
+export default function Sidebar({ collapsed, onToggle, onClose }) {
+  const { user, logout, hasPerm } = useAuthStore()
+  const navigate  = useNavigate()
+  const location  = useLocation()
+
+  useEffect(() => {
+    localStorage.setItem("sidebar_collapsed", collapsed ? "1" : "0")
+  }, [collapsed])
+
+  const go = (action, path) => {
+    onClose?.()
+    navigate(path)
+    setTimeout(() => sidebarEvents.emit(action), 200)
   }
 
-  const toggleMenu = (key) => {
-    setOpenMenus((prev) => ({ ...prev, [key]: !prev[key] }))
+  // Classes d'un item nav
+  const ic = (active, sub = false) => {
+    const base = "flex items-center rounded-lg transition-colors duration-100 select-none"
+    const size = collapsed
+      ? "justify-center p-2 w-8 h-8 mx-auto"
+      : sub
+        ? "gap-2 px-2 py-1.5 ml-5 text-[11px]"
+        : "gap-2.5 px-2.5 py-2 text-xs font-medium"
+    const color = active
+      ? "bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-400 font-semibold"
+      : sub
+        ? "text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800"
+        : "text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-gray-900 dark:hover:text-gray-100"
+    return `${base} ${size} ${color}`
   }
 
-  const handleChild = (child, e) => {
-    e.preventDefault()
-    e.stopPropagation()
-    if (child.to) {
-      navigate(child.to)
-      onClose()
-    } else if (child.action) {
-      sidebarEvents.emit(child.action)
-      onClose()
-    }
-  }
+  const bc = (sub = false) =>
+    `w-full flex items-center rounded-lg transition-colors duration-100 cursor-pointer ` +
+    `text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800 ` +
+    (collapsed
+      ? "justify-center p-2 w-8 h-8 mx-auto"
+      : sub ? "gap-2 px-2 py-1.5 ml-5 text-[11px]" : "gap-2.5 px-2.5 py-2 text-xs font-medium")
+
+  const visible = SECTIONS.filter(s => !s.perm || hasPerm(s.perm))
 
   return (
-    <>
-      {isOpen && <div className="fixed inset-0 bg-black/50 z-20 lg:hidden" onClick={onClose} />}
-      <aside className={"fixed top-0 left-0 h-full w-64 bg-white dark:bg-gray-900 border-r border-gray-200 dark:border-gray-800 flex flex-col z-30 transition-transform duration-300 " + (isOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0")}>
+    <div className={[
+      "flex flex-col h-full bg-white dark:bg-gray-900",
+      "border-r border-gray-200 dark:border-gray-800 transition-all duration-200",
+      collapsed ? "w-[52px]" : "w-[220px]",
+    ].join(" ")}>
 
-        {/* Logo */}
-        <div className="p-6 border-b border-gray-200 dark:border-gray-800">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 bg-blue-600 rounded-xl flex items-center justify-center">
-              <span className="text-white font-bold text-sm">ST</span>
-            </div>
-            <div>
-              <h1 className="font-bold text-gray-900 dark:text-white text-sm">STCRM</h1>
-              <p className="text-xs text-gray-500">V7.4</p>
+      {/* Logo + toggle */}
+      <div className="flex-shrink-0 flex items-center h-12 px-2 border-b border-gray-200 dark:border-gray-800">
+        {!collapsed && (
+          <div className="flex items-center gap-2 flex-1 min-w-0">
+            <div className="w-7 h-7 flex-shrink-0 bg-gradient-to-br from-blue-600 to-blue-800 rounded-lg flex items-center justify-center text-white font-bold text-[10px] shadow">ST</div>
+            <div className="min-w-0">
+              <p className="font-bold text-gray-900 dark:text-white text-xs leading-tight">STCRM</p>
+              <p className="text-[9px] text-gray-400">v7.4 Pro</p>
             </div>
           </div>
-        </div>
+        )}
+        {collapsed && (
+          <div className="w-7 h-7 mx-auto flex-shrink-0 bg-gradient-to-br from-blue-600 to-blue-800 rounded-lg flex items-center justify-center text-white font-bold text-[10px] shadow">ST</div>
+        )}
+        <button
+          onClick={onToggle}
+          className="flex-shrink-0 ml-auto flex items-center justify-center w-6 h-6 rounded-md text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
+          title={collapsed ? "Agrandir" : "Réduire"}
+        >
+          <svg className={`w-3.5 h-3.5 transition-transform duration-200 ${collapsed ? "rotate-180" : ""}`}
+            fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+            <path strokeLinecap="round" strokeLinejoin="round" d="M11 19l-7-7 7-7m8 14l-7-7 7-7" />
+          </svg>
+        </button>
+      </div>
 
-        {/* Nav */}
-        <nav className="flex-1 p-3 space-y-0.5 overflow-y-auto">
-          {nav.filter((item) => canAccess(item.perm)).map((item) => {
-            const hasChildren = item.children && item.children.length > 0
-            const isExpanded = openMenus[item.to]
+      {/* Navigation — scrollable, barre invisible */}
+      <nav
+        className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden py-1.5 px-1.5"
+        style={{ scrollbarWidth: "none", msOverflowStyle: "none" }}
+      >
+        <style>{`nav::-webkit-scrollbar { display: none; }`}</style>
 
-            return (
-              <div key={item.to + (item.perm || "")}>
-                {/* Parent item */}
-                <div className="flex items-center">
-                  <NavLink
-                    to={item.to}
-                    end={item.to === "/"}
-                    onClick={!hasChildren ? onClose : undefined}
-                    className={({ isActive }) =>
-                      "flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors flex-1 " +
-                      (isActive
-                        ? "bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-400"
-                        : "text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-gray-900 dark:hover:text-gray-100")
-                    }
-                  >
-                    <span className="w-5 h-5 flex items-center justify-center flex-shrink-0">{item.icon}</span>
-                    <span className="flex-1">{item.label}</span>
-                  </NavLink>
-
-                  {/* Toggle arrow */}
-                  {hasChildren && (
+        <div className="space-y-px">
+          {visible.map((sec, si) => (
+            <div key={si} className="mb-0.5">
+              {sec.label && !collapsed && (
+                <p className="px-2 pt-2.5 pb-0.5 text-[9px] font-bold text-gray-400 uppercase tracking-widest select-none">
+                  {sec.label}
+                </p>
+              )}
+              {sec.label && collapsed && si > 0 && (
+                <div className="border-t border-gray-100 dark:border-gray-800 mx-1 my-1" />
+              )}
+              <div className="space-y-px">
+                {sec.items.map((item, ii) => {
+                  if (item.to) {
+                    const active = item.exact
+                      ? location.pathname === item.to
+                      : location.pathname.startsWith(item.to)
+                    return (
+                      <NavLink
+                        key={ii}
+                        to={item.to}
+                        end={item.exact}
+                        onClick={onClose}
+                        className={ic(active, item.sub)}
+                        title={collapsed || item.sub ? item.label : undefined}
+                      >
+                        <span className="text-sm flex-shrink-0 leading-none">{item.icon}</span>
+                        {!collapsed && <span className="truncate">{item.label}</span>}
+                      </NavLink>
+                    )
+                  }
+                  // Bouton action rapide — caché en collapsed
+                  if (item.sub && collapsed) return null
+                  return (
                     <button
-                      onClick={() => toggleMenu(item.to)}
-                      className="p-2 rounded-lg text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
+                      key={ii}
+                      className={bc(item.sub)}
+                      onClick={() => go(item.action, item.path)}
+                      title={item.label}
                     >
-                      <svg
-                        className={"w-3.5 h-3.5 transition-transform duration-200 " + (isExpanded ? "rotate-180" : "")}
-                        fill="none" viewBox="0 0 24 24" stroke="currentColor"
-                      >
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M19 9l-7 7-7-7" />
-                      </svg>
+                      <span className="text-sm flex-shrink-0 leading-none">{item.icon}</span>
+                      {!collapsed && <span className="truncate">{item.label}</span>}
                     </button>
-                  )}
-                </div>
-
-                {/* Children */}
-                {hasChildren && isExpanded && (
-                  <div className="ml-4 mt-0.5 pl-4 border-l-2 border-gray-100 dark:border-gray-800 space-y-0.5 mb-1">
-                    {item.children.map((child, i) => (
-                      <button
-                        key={i}
-                        onClick={(e) => handleChild(child, e)}
-                        className="w-full text-left flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-gray-800 dark:hover:text-gray-200 transition-colors"
-                      >
-                        <span className={"w-1.5 h-1.5 rounded-full flex-shrink-0 " + (child.action ? "bg-blue-400" : "bg-gray-300 dark:bg-gray-600")} />
-                        {child.label}
-                      </button>
-                    ))}
-                  </div>
-                )}
+                  )
+                })}
               </div>
-            )
-          })}
+            </div>
+          ))}
 
-          {/* Admin link */}
+          {/* Section Admin */}
           {user?.is_admin && (
-  <div className="mt-2 pt-2 border-t border-gray-100 dark:border-gray-800 space-y-0.5">
-    <NavLink
-      to="/settings"
-      onClick={onClose}
-      className={({ isActive }) =>
-        "flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors " +
-        (isActive
-          ? "bg-orange-50 dark:bg-orange-900/20 text-orange-700 dark:text-orange-400"
-          : "text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800")
-      }
-    >
-      <span className="w-5 h-5 flex items-center justify-center">⚙️</span>
-      Parametres
-    </NavLink>
-    <NavLink
-      to="/admin"
-      onClick={onClose}
-      className={({ isActive }) =>
-        "flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors " +
-        (isActive
-          ? "bg-purple-50 dark:bg-purple-900/20 text-purple-700 dark:text-purple-400"
-          : "text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800")
-      }
-    >
-      <span className="w-5 h-5 flex items-center justify-center">
-        <img src="/admin.png" alt="admin" style={{ width: 20, height: 20 }} />
-      </span>
-      Administration
-    </NavLink>
-  </div>
-)}
-        </nav>
+            <div className="mb-0.5">
+              <div className="border-t border-gray-200 dark:border-gray-700 mx-0 my-2" />
+              {!collapsed && (
+                <p className="px-2 pb-0.5 text-[9px] font-bold text-gray-400 uppercase tracking-widest">
+                  Admin
+                </p>
+              )}
+              <div className="space-y-px">
+                {ADMIN_ITEMS.map((item, i) => {
+                  const active = location.pathname.startsWith(item.to)
+                  return (
+                    <NavLink
+                      key={i}
+                      to={item.to}
+                      onClick={onClose}
+                      title={collapsed ? item.label : undefined}
+                      className={ic(active)}
+                    >
+                      <span className="text-sm flex-shrink-0 leading-none">{item.icon}</span>
+                      {!collapsed && <span className="truncate">{item.label}</span>}
+                    </NavLink>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      </nav>
 
-        {/* User footer */}
-        <div className="p-4 border-t border-gray-200 dark:border-gray-800">
-          <div className="flex items-center gap-3 mb-3">
-            <div className="w-8 h-8 bg-gradient-to-br from-blue-500 to-blue-700 rounded-full flex items-center justify-center flex-shrink-0">
-              <span className="text-xs font-bold text-white">{user?.full_name?.charAt(0).toUpperCase() || "U"}</span>
+      {/* User footer */}
+      <div className="flex-shrink-0 border-t border-gray-200 dark:border-gray-800 px-1.5 py-2">
+        {collapsed ? (
+          <div className="flex flex-col items-center gap-1.5">
+            <div className={`w-7 h-7 rounded-lg flex items-center justify-center text-white text-[10px] font-bold ${user?.is_admin ? "bg-purple-600" : "bg-gray-500"}`}>
+              {user?.full_name?.charAt(0)?.toUpperCase() || "U"}
+            </div>
+            <button
+              onClick={() => { logout(); onClose?.() }}
+              title="Déconnexion"
+              className="p-1 text-gray-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors"
+            >
+              <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                  d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
+              </svg>
+            </button>
+          </div>
+        ) : (
+          <div className="flex items-center gap-2">
+            <div className={`w-7 h-7 flex-shrink-0 rounded-lg flex items-center justify-center text-white text-[10px] font-bold ${user?.is_admin ? "bg-purple-600" : user?.is_commercial ? "bg-blue-600" : "bg-gray-500"}`}>
+              {user?.full_name?.charAt(0)?.toUpperCase() || "U"}
             </div>
             <div className="flex-1 min-w-0">
-              <p className="text-sm font-medium text-gray-900 dark:text-white truncate">{user?.full_name}</p>
-              <p className="text-xs text-gray-500">{user?.is_admin ? "Administrateur" : "Utilisateur"}</p>
+              <p className="text-[11px] font-semibold text-gray-900 dark:text-white truncate">{user?.full_name}</p>
+              <p className="text-[9px] text-gray-400">
+                {user?.is_admin ? "Admin" : user?.is_commercial ? "Commercial" : "Utilisateur"}
+              </p>
             </div>
+            <button
+              onClick={() => { logout(); onClose?.() }}
+              title="Déconnexion"
+              className="flex-shrink-0 p-1 text-gray-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors"
+            >
+              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                  d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
+              </svg>
+            </button>
           </div>
-          <button onClick={logout} className="w-full btn-secondary text-sm py-1.5 flex items-center justify-center gap-2">
-            <img src="/logout.png" alt="logout" style={{ width: 16, height: 16 }} />
-            Déconnexion
-          </button>
-        </div>
-      </aside>
-    </>
+        )}
+      </div>
+    </div>
   )
 }

@@ -4,7 +4,8 @@ import API from "../api"
 import useAuthStore from "../store/authStore"
 export default function Login() {
   const navigate = useNavigate()
-  const login = useAuthStore((s) => s.login)
+  const setAuth = useAuthStore((s) => s.setAuth)
+  //const login = useAuthStore((s) => s.login)
   const [form, setForm] = useState({ email: "", password: "" })
   const [error, setError] = useState("")
   const [loading, setLoading] = useState(false)
